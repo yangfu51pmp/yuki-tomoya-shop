@@ -602,10 +602,11 @@ function applyFlexibleReplace(content: string, search: string, replace: string):
 async function callGeminiJson(prompt: string, textOnly = false): Promise<{ summary?: string; operations?: Array<{ search: string; replace: string }>; translatedPrompt?: string; modelName?: string }> {
   if (!GEMINI_API_KEY) return {};
 
-  const models = ["gemini-3.1-pro-preview", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"];
+  const models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"];
 
   for (const model of models) {
     try {
+      const isG4 = /gemini-4|hydrogen|neon/i.test(model);
       const aiRes = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`,
         {
@@ -616,6 +617,7 @@ async function callGeminiJson(prompt: string, textOnly = false): Promise<{ summa
             generationConfig: {
               responseMimeType: textOnly ? "text/plain" : "application/json",
               temperature: 0.1,
+              thinkingConfig: isG4 ? { thinkingLevel: "LOW" } : { thinkingBudget: 0 },
             },
           }),
         }
@@ -624,7 +626,8 @@ async function callGeminiJson(prompt: string, textOnly = false): Promise<{ summa
       if (!aiRes.ok) continue;
 
       const aiData = await aiRes.json();
-      const rawText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const partsArr: any[] = Array.isArray(aiData?.candidates?.[0]?.content?.parts) ? aiData.candidates[0].content.parts : [];
+      const rawText = partsArr.filter((p: any) => !p?.thought && typeof p?.text === "string").map((p: any) => p.text).join("");
       if (!rawText) continue;
 
       if (textOnly) {
@@ -1005,64 +1008,75 @@ JSON 輸出結構範例：
   }
   const mimeType = "video/mp4";
 
-  // Priority 1: OpenRouter google/gemini-2.0-flash-001
+  // Priority 1: OpenRouter google/gemini-4-hydrogen -> google/gemini-3.8-flash
   if (OPENROUTER_API_KEY && isVideoSmallEnough) {
-    try {
-      console.log("Trying Priority 1: OpenRouter gemini-2.0-flash-001");
-      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${OPENROUTER_API_KEY}`
-        },
-        body: JSON.stringify({
-          model: 'google/gemini-2.0-flash-001',
-          messages: [{
-            role: 'user',
-            content: [
-              { type: 'text', text: scriptPrompt },
-              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${b64}` } }
-            ]
-          }],
-          max_tokens: 4000
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        jsonString = data?.choices?.[0]?.message?.content || '';
-      } else {
-        console.error("OpenRouter Gemini failed", await res.text());
+    for (const orVidModel of ['google/gemini-4-hydrogen', 'google/gemini-3.8-flash']) {
+      try {
+        console.log(`Trying Priority 1: OpenRouter ${orVidModel}`);
+        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${OPENROUTER_API_KEY}`
+          },
+          body: JSON.stringify({
+            model: orVidModel,
+            messages: [{
+              role: 'user',
+              content: [
+                { type: 'text', text: scriptPrompt },
+                { type: 'image_url', image_url: { url: `data:${mimeType};base64,${b64}` } }
+              ]
+            }],
+            max_tokens: 4000
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          jsonString = data?.choices?.[0]?.message?.content || '';
+          if (jsonString) break;
+        } else {
+          console.error(`OpenRouter ${orVidModel} failed`, await res.text());
+        }
+      } catch (e) {
+        console.error(`OpenRouter ${orVidModel} Error`, e);
       }
-    } catch (e) {
-      console.error("OpenRouter Gemini Error", e);
     }
   }
 
-  // Priority 2: Direct Google Gemini (gemini-2.0-flash)
+  // Priority 2: Direct Google Gemini (gemini-4-hydrogen -> gemini-3.8-flash)
   if (!jsonString && GEMINI_API_KEY && isVideoSmallEnough) {
-    try {
-      console.log("Trying Priority 2: Direct Gemini gemini-2.0-flash");
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { inlineData: { data: b64, mimeType } },
-              { text: scriptPrompt }
-            ]
-          }],
-          generationConfig: { maxOutputTokens: 4000 }
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        jsonString = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      } else {
-        console.error("Direct Gemini failed", await res.text());
+    for (const directVidModel of ['gemini-4-hydrogen', 'gemini-3.8-flash']) {
+      try {
+        const isG4 = /gemini-4|hydrogen|neon/i.test(directVidModel);
+        console.log(`Trying Priority 2: Direct Gemini ${directVidModel}`);
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${directVidModel}:generateContent?key=${GEMINI_API_KEY}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { inlineData: { data: b64, mimeType } },
+                { text: scriptPrompt }
+              ]
+            }],
+            generationConfig: {
+              maxOutputTokens: 4096,
+              thinkingConfig: isG4 ? { thinkingLevel: 'LOW' } : { thinkingBudget: 0 }
+            }
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const partsArr: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : [];
+          jsonString = partsArr.filter((p: any) => !p?.thought && typeof p?.text === 'string').map((p: any) => p.text).join('');
+          if (jsonString) break;
+        } else {
+          console.error(`Direct Gemini ${directVidModel} failed`, await res.text());
+        }
+      } catch (e) {
+        console.error(`Direct Gemini ${directVidModel} Error`, e);
       }
-    } catch (e) {
-      console.error("Direct Gemini Error", e);
     }
   }
 
